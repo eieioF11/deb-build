@@ -1,27 +1,132 @@
 name: 'ros2-deb-build'
+description: 'Build Debian (.deb) packages for ROS 2 packages across ROS 2 distributions (Humble, Jazzy, Kilted, Lyrical, Rolling, etc.)'
 
 inputs:
   distro:
+    description: 'Target ROS 2 distribution (e.g., humble, jazzy, kilted, lyrical, rolling)'
     required: false
     default: 'humble'
+  base_image:
+    description: 'Custom Docker base image (defaults to ros:<distro>, e.g., osrf/ros:jazzy-desktop)'
+    required: false
+    default: ''
+  platform:
+    description: 'Target Docker platform (e.g., linux/amd64, linux/arm64). Defaults to host platform.'
+    required: false
+    default: ''
+  source_dir:
+    description: 'Relative path inside the repository containing ROS 2 packages'
+    required: false
+    default: '.'
+  packages_select:
+    description: 'Space-separated list of package names to build (empty builds all)'
+    required: false
+    default: ''
+  packages_ignore:
+    description: 'Space-separated list of package names to ignore'
+    required: false
+    default: ''
+  apt_repos:
+    description: 'Additional APT repositories (one per line). Supports "deb ... | <key_url>" and $ARCH, $OS_VERSION, $OS_NAME, $ROS_DISTRO placeholders.'
+    required: false
+    default: ''
+  rosdep_urls:
+    description: 'Additional rosdep YAML URLs (one per line). Supports $ARCH, $OS_VERSION, $OS_NAME, $ROS_DISTRO placeholders.'
+    required: false
+    default: ''
+  extra_apt_packages:
+    description: 'Space-separated extra APT packages to install before building'
+    required: false
+    default: ''
+  rosdep_skip_keys:
+    description: 'Space-separated rosdep keys to skip during rosdep install'
+    required: false
+    default: ''
+  before_build:
+    description: 'Shell commands to execute inside the container before building packages'
+    required: false
+    default: ''
+  parallel:
+    description: 'Number of parallel build jobs (defaults to nproc)'
+    required: false
+    default: ''
+  skip_tests:
+    description: 'Skip running tests during debian/rules binary (adds nocheck to DEB_BUILD_OPTIONS)'
+    required: false
+    default: 'false'
 
 outputs:
   archives:
+    description: 'Directory path containing the built .deb files'
     value: ${{ steps.build.outputs.archives }}
 
 runs:
   using: 'composite'
   steps:
-    - run: |
-        cd $(mktemp -d)
-        cp -R $GITHUB_ACTION_PATH/* .
-        m4 -DDISTRO=${{ inputs.distro }} Dockerfile.m4 > Dockerfile
-        docker build -t ros2-deb-build .
+    - id: prepare
       shell: bash
+      env:
+        INPUT_DISTRO: ${{ inputs.distro }}
+        INPUT_BASE_IMAGE: ${{ inputs.base_image }}
+        INPUT_PLATFORM: ${{ inputs.platform }}
+      run: |
+        set -euo pipefail
+        BASE_IMAGE="${INPUT_BASE_IMAGE:-ros:${INPUT_DISTRO}}"
+        SAFE_TAG=$(printf '%s' "${INPUT_DISTRO}-${INPUT_PLATFORM:-native}" | tr -cs 'a-zA-Z0-9._-' '-' | sed 's/^-*//; s/-*$//')
+        IMAGE_TAG="ros2-deb-build:${SAFE_TAG}"
+
+        PLATFORM_ARGS=()
+        if [ -n "${INPUT_PLATFORM}" ]; then
+          PLATFORM_ARGS+=(--platform "${INPUT_PLATFORM}")
+        fi
+
+        docker build \
+          "${PLATFORM_ARGS[@]}" \
+          --build-arg "ROS_DISTRO=${INPUT_DISTRO}" \
+          --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
+          -t "${IMAGE_TAG}" \
+          "${GITHUB_ACTION_PATH}"
+
+        echo "image_tag=${IMAGE_TAG}" >> "${GITHUB_OUTPUT}"
 
     - id: build
-      run: |
-        ARCHIVES=$(mktemp -d)
-        docker run -v $(pwd):/workspace -v $ARCHIVES:/archives ros2-deb-build
-        echo "archives=$(echo $ARCHIVES)" >> $GITHUB_OUTPUT
       shell: bash
+      env:
+        IMAGE_TAG: ${{ steps.prepare.outputs.image_tag }}
+        INPUT_PLATFORM: ${{ inputs.platform }}
+        SOURCE_DIR: ${{ inputs.source_dir }}
+        PACKAGES_SELECT: ${{ inputs.packages_select }}
+        PACKAGES_IGNORE: ${{ inputs.packages_ignore }}
+        EXTRA_APT_REPOS: ${{ inputs.apt_repos }}
+        EXTRA_ROSDEP_URLS: ${{ inputs.rosdep_urls }}
+        EXTRA_APT_PACKAGES: ${{ inputs.extra_apt_packages }}
+        ROSDEP_SKIP_KEYS: ${{ inputs.rosdep_skip_keys }}
+        BEFORE_BUILD: ${{ inputs.before_build }}
+        PARALLEL: ${{ inputs.parallel }}
+        SKIP_TESTS: ${{ inputs.skip_tests }}
+      run: |
+        set -euo pipefail
+        ARCHIVES=$(mktemp -d)
+
+        PLATFORM_ARGS=()
+        if [ -n "${INPUT_PLATFORM}" ]; then
+          PLATFORM_ARGS+=(--platform "${INPUT_PLATFORM}")
+        fi
+
+        docker run --rm \
+          "${PLATFORM_ARGS[@]}" \
+          -v "$(pwd):/workspace:ro" \
+          -v "${ARCHIVES}:/archives" \
+          -e SOURCE_DIR \
+          -e PACKAGES_SELECT \
+          -e PACKAGES_IGNORE \
+          -e EXTRA_APT_REPOS \
+          -e EXTRA_ROSDEP_URLS \
+          -e EXTRA_APT_PACKAGES \
+          -e ROSDEP_SKIP_KEYS \
+          -e BEFORE_BUILD \
+          -e PARALLEL \
+          -e SKIP_TESTS \
+          "${IMAGE_TAG}"
+
+        echo "archives=${ARCHIVES}" >> "${GITHUB_OUTPUT}"
