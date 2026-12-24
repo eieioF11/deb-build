@@ -62,6 +62,155 @@ expand_placeholders() {
   printf '%s' "${s}"
 }
 
+# Generate fallback /etc/dpkg/shlibs.default entries for installed APT packages
+# (e.g., CPack-built third-party PPA packages) that ship versioned shared
+# libraries without DEBIAN/shlibs or DEBIAN/symbols metadata.
+populate_missing_shlibs() {
+  python3 - <<'PY'
+import glob
+import os
+import re
+import subprocess
+
+SHLIBS_DEFAULT = "/etc/dpkg/shlibs.default"
+
+
+def get_ld_dirs():
+    raw_dirs = {"/lib", "/usr/lib", "/usr/local/lib"}
+
+    def parse_conf(path, visited):
+        if path in visited or not os.path.isfile(path):
+            return
+        visited.add(path)
+        try:
+            with open(path, "r", errors="ignore") as f:
+                for raw in f:
+                    line = raw.split("#", 1)[0].strip()
+                    if not line:
+                        continue
+                    if line.startswith("include "):
+                        pattern = line[len("include "):].strip()
+                        if not os.path.isabs(pattern):
+                            pattern = os.path.join(os.path.dirname(path), pattern)
+                        for inc in sorted(glob.glob(pattern)):
+                            parse_conf(inc, visited)
+                    else:
+                        raw_dirs.add(line)
+        except OSError:
+            pass
+
+    parse_conf("/etc/ld.so.conf", set())
+
+    for d in os.environ.get("LD_LIBRARY_PATH", "").split(":"):
+        if d:
+            raw_dirs.add(d)
+
+    for pattern in ("/opt/ros/*/lib", "/opt/ros/*/opt/*/lib"):
+        for d in glob.glob(pattern):
+            if os.path.isdir(d):
+                raw_dirs.add(d)
+
+    resolved = set()
+    for d in raw_dirs:
+        if os.path.isdir(d):
+            resolved.add(os.path.normpath(d))
+            resolved.add(os.path.realpath(d))
+    return resolved
+
+
+def split_soname(soname):
+    m = re.match(r"^(.+)\.so\.(.+)$", soname)
+    if m:
+        return m.group(1), m.group(2)
+    m = re.match(r"^(.+)-(\d.*)\.so$", soname)
+    if m:
+        return m.group(1), m.group(2)
+    return None
+
+
+def has_nonempty_file(path):
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+existing_keys = set()
+if os.path.isfile(SHLIBS_DEFAULT):
+    with open(SHLIBS_DEFAULT, "r", errors="ignore") as f:
+        for line in f:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            parts = stripped.split()
+            if len(parts) >= 2 and parts[0].endswith(":"):
+                parts = parts[1:]
+            if len(parts) >= 2:
+                existing_keys.add((parts[0], parts[1]))
+
+ld_dirs = get_ld_dirs()
+readelf_env = dict(os.environ, LC_ALL="C")
+new_entries = []
+
+for lst in sorted(glob.glob("/var/lib/dpkg/info/*.list")):
+    base = lst[:-5]
+    if has_nonempty_file(base + ".shlibs") or has_nonempty_file(base + ".symbols"):
+        continue
+
+    pkg = os.path.basename(base).split(":")[0]
+    try:
+        with open(lst, "r", errors="ignore") as f:
+            paths = [line.strip() for line in f]
+    except OSError:
+        continue
+
+    elf_libs = []
+    for p in paths:
+        if ".so" not in p:
+            continue
+        name = os.path.basename(p)
+        if not re.search(r"\.so(\.|$)", name):
+            continue
+        parent = os.path.dirname(p)
+        if os.path.normpath(parent) not in ld_dirs and os.path.realpath(parent) not in ld_dirs:
+            continue
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "rb") as bf:
+                if bf.read(4) != b"\x7fELF":
+                    continue
+        except OSError:
+            continue
+        elf_libs.append(p)
+
+    if not elf_libs:
+        continue
+
+    res = subprocess.run(
+        ["readelf", "-d", *elf_libs],
+        capture_output=True,
+        text=True,
+        env=readelf_env,
+        check=False,
+    )
+    for soname in re.findall(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", res.stdout):
+        parsed = split_soname(soname)
+        if not parsed:
+            continue
+        key = (parsed[0], parsed[1])
+        if key in existing_keys:
+            continue
+        existing_keys.add(key)
+        new_entries.append((parsed[0], parsed[1], pkg))
+
+if new_entries:
+    os.makedirs(os.path.dirname(SHLIBS_DEFAULT), exist_ok=True)
+    with open(SHLIBS_DEFAULT, "a") as f:
+        for libname, libver, pkg in new_entries:
+            line = f"{libname} {libver} {pkg}"
+            f.write(line + "\n")
+            print(f"Added fallback shlibs entry: {line}")
+PY
+}
+
 # Configure optional extra APT repositories
 # Supported line formats:
 #   deb [arch=$ARCH] https://example.com/ppa $OS_VERSION main | https://example.com/ppa/ppa.key
@@ -238,6 +387,8 @@ while IFS=$'\t' read -r pkg_name pkg_path _pkg_type; do
     else
       echo "Existing debian/ directory detected; skipping bloom-generate."
     fi
+
+    populate_missing_shlibs
 
     chmod +x debian/rules
     if [ "$(id -u)" -eq 0 ]; then
