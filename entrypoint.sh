@@ -239,7 +239,12 @@ while IFS=$'\t' read -r pkg_name pkg_path _pkg_type; do
       echo "Existing debian/ directory detected; skipping bloom-generate."
     fi
 
-    fakeroot debian/rules binary
+    chmod +x debian/rules
+    if [ "$(id -u)" -eq 0 ]; then
+      ./debian/rules binary
+    else
+      fakeroot debian/rules binary
+    fi
 
     apt_name="$(awk '$1 == "Package:" { print $2; exit }' debian/control)"
     parent_dir="$(cd .. && pwd)"

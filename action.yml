@@ -63,12 +63,59 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    - id: detect
+      shell: bash
+      env:
+        INPUT_PLATFORM: ${{ inputs.platform }}
+      run: |
+        set -euo pipefail
+        normalize_arch() {
+          case "$1" in
+            x86_64|amd64) echo "amd64" ;;
+            aarch64|arm64|arm64/v8) echo "arm64" ;;
+            armv7l|arm/v7) echo "arm/v7" ;;
+            armv6l|arm/v6) echo "arm/v6" ;;
+            i386|i686|386) echo "386" ;;
+            *) echo "$1" ;;
+          esac
+        }
+
+        HOST_ARCH="$(normalize_arch "$(uname -m)")"
+        TARGET_PLATFORM="$(printf '%s' "${INPUT_PLATFORM}" | tr -d '[:space:]')"
+
+        if [ -n "${TARGET_PLATFORM}" ] && [[ "${TARGET_PLATFORM}" != linux/* ]]; then
+          case "${TARGET_PLATFORM}" in
+            amd64|x86_64) TARGET_PLATFORM="linux/amd64" ;;
+            arm64|aarch64|arm64/v8) TARGET_PLATFORM="linux/arm64" ;;
+            arm/v7|armv7l) TARGET_PLATFORM="linux/arm/v7" ;;
+            arm/v6|armv6l) TARGET_PLATFORM="linux/arm/v6" ;;
+          esac
+        fi
+
+        NEEDS_QEMU="false"
+        if [ -n "${TARGET_PLATFORM}" ]; then
+          TARGET_ARCH="$(normalize_arch "${TARGET_PLATFORM#linux/}")"
+          if [ "${TARGET_ARCH}" != "${HOST_ARCH}" ]; then
+            NEEDS_QEMU="true"
+          fi
+        fi
+
+        echo "Host architecture: ${HOST_ARCH}"
+        echo "Target platform  : ${TARGET_PLATFORM:-native (${HOST_ARCH})}"
+        echo "Needs QEMU       : ${NEEDS_QEMU}"
+        echo "needs_qemu=${NEEDS_QEMU}" >> "${GITHUB_OUTPUT}"
+        echo "platform=${TARGET_PLATFORM}" >> "${GITHUB_OUTPUT}"
+
+    - id: qemu
+      if: steps.detect.outputs.needs_qemu == 'true'
+      uses: docker/setup-qemu-action@v3
+
     - id: prepare
       shell: bash
       env:
         INPUT_DISTRO: ${{ inputs.distro }}
         INPUT_BASE_IMAGE: ${{ inputs.base_image }}
-        INPUT_PLATFORM: ${{ inputs.platform }}
+        INPUT_PLATFORM: ${{ steps.detect.outputs.platform }}
       run: |
         set -euo pipefail
         BASE_IMAGE="${INPUT_BASE_IMAGE:-ros:${INPUT_DISTRO}}"
@@ -93,7 +140,7 @@ runs:
       shell: bash
       env:
         IMAGE_TAG: ${{ steps.prepare.outputs.image_tag }}
-        INPUT_PLATFORM: ${{ inputs.platform }}
+        INPUT_PLATFORM: ${{ steps.detect.outputs.platform }}
         SOURCE_DIR: ${{ inputs.source_dir }}
         PACKAGES_SELECT: ${{ inputs.packages_select }}
         PACKAGES_IGNORE: ${{ inputs.packages_ignore }}

@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - id: build
-        uses: eieioF11/deb-build@amd64
+        uses: eieioF11/deb-build@main
         with:
           distro: jazzy # 省略時は humble
 
@@ -32,9 +32,9 @@ jobs:
           files: ${{ steps.build.outputs.archives }}/*.deb
 ```
 
-### 複数 ROS 2 ディストリビューション（Matrix ビルド）
+### 複数 ROS 2 ディストリビューション / アーキテクチャ（Matrix ビルド）
 
-生成される `.deb` ファイル名にはディストリビューション名・OS コードネーム・アーキテクチャが含まれるため（例: `ros-jazzy-my-pkg_0.1.0-0noble_amd64.deb`）、同一の GitHub Release にそのまま複数ディストリビューション分をアップロードできます。
+生成される `.deb` ファイル名にはディストリビューション名・OS コードネーム・アーキテクチャが含まれるため（例: `ros-jazzy-my-pkg_0.1.0-0noble_amd64.deb`, `ros-jazzy-my-pkg_0.1.0-0noble_arm64.deb`）、同一の GitHub Release にそのまま複数ディストリビューション・複数アーキテクチャ分をアップロードできます。
 
 ```yaml
 name: Release .deb
@@ -43,19 +43,24 @@ on: push
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.target.runner }}
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
         distro: [humble, jazzy, kilted, rolling]
+        target:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
 
     steps:
       - uses: actions/checkout@v4
 
       - id: build
-        uses: eieioF11/deb-build@amd64
+        uses: eieioF11/deb-build@main
         with:
           distro: ${{ matrix.distro }}
 
@@ -71,7 +76,7 @@ jobs:
 
 ```yaml
       - id: build
-        uses: eieioF11/deb-build@amd64
+        uses: eieioF11/deb-build@main
         with:
           distro: humble
           apt_repos: |
@@ -82,13 +87,30 @@ jobs:
 
 ### ARM64 向けにビルドする場合
 
-`ubuntu-24.04-arm` ランナーでネイティブビルドするか、QEMU を使って `platform: linux/arm64` を指定します。
+#### ネイティブ ARM64 ランナーを使う場合（推奨・高速）
+
+`ubuntu-24.04-arm` を指定するだけでネイティブに ARM64 ビルドが実行されます（`platform` 指定不要）。
 
 ```yaml
-      - uses: docker/setup-qemu-action@v3
+jobs:
+  release-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
 
       - id: build
-        uses: eieioF11/deb-build@amd64
+        uses: eieioF11/deb-build@main
+        with:
+          distro: jazzy
+```
+
+#### x86_64 ランナー上で QEMU エミュレーションを使う場合
+
+ホストと異なるアーキテクチャを `platform` に指定すると、アクション内で自動的に `docker/setup-qemu-action` が実行されます。
+
+```yaml
+      - id: build
+        uses: eieioF11/deb-build@main
         with:
           distro: jazzy
           platform: linux/arm64
@@ -100,7 +122,7 @@ jobs:
 | --- | --- | --- |
 | `distro` | `humble` | 対象の ROS 2 ディストリビューション（`humble`, `jazzy`, `kilted`, `lyrical`, `rolling` 等） |
 | `base_image` | `""` (`ros:<distro>`) | ベース Docker イメージを上書き（例: `osrf/ros:jazzy-desktop`） |
-| `platform` | `""` (ホスト依存) | Docker ターゲットプラットフォーム（例: `linux/amd64`, `linux/arm64`） |
+| `platform` | `""` (ホスト依存) | Docker ターゲットプラットフォーム（例: `linux/amd64`, `linux/arm64`）。ホストと異なる場合は QEMU を自動セットアップ |
 | `source_dir` | `.` | リポジトリ内でパッケージを探索する相対パス |
 | `packages_select` | `""` | ビルド対象パッケージ名（スペース区切り） |
 | `packages_ignore` | `""` | 無視するパッケージ名（スペース区切り） |

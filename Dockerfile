@@ -22,6 +22,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-setuptools \
     && rm -rf /var/lib/apt/lists/*
 
+RUN if [ -x /usr/bin/fakeroot-tcp ]; then \
+      update-alternatives --set fakeroot /usr/bin/fakeroot-tcp; \
+    fi
+
 RUN if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then \
       rosdep init; \
     fi

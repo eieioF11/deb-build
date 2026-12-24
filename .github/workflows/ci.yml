@@ -6,11 +6,17 @@ on:
 
 jobs:
   test-build:
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.distro }} / ${{ matrix.target.arch }})
+    runs-on: ${{ matrix.target.runner }}
     strategy:
       fail-fast: false
       matrix:
         distro: [humble, jazzy, kilted, rolling]
+        target:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
 
     steps:
       - uses: actions/checkout@v4
@@ -98,9 +104,10 @@ jobs:
         env:
           ARCHIVES: ${{ steps.build.outputs.archives }}
           DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.target.arch }}
         run: |
           set -euo pipefail
           ls -la "${ARCHIVES}"
-          ls "${ARCHIVES}/ros-${DISTRO}-sample-cpp-pkg_"*.deb
-          ls "${ARCHIVES}/ros-${DISTRO}-sample-py-pkg_"*.deb
-          dpkg-deb --info "${ARCHIVES}/ros-${DISTRO}-sample-py-pkg_"*.deb | grep "ros-${DISTRO}-sample-cpp-pkg"
+          ls "${ARCHIVES}/ros-${DISTRO}-sample-cpp-pkg_"*"_${ARCH}.deb"
+          ls "${ARCHIVES}/ros-${DISTRO}-sample-py-pkg_"*"_${ARCH}.deb"
+          dpkg-deb --info "${ARCHIVES}/ros-${DISTRO}-sample-py-pkg_"*"_${ARCH}.deb" | grep "ros-${DISTRO}-sample-cpp-pkg"
