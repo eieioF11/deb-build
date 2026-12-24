@@ -286,6 +286,59 @@ if [ -n "${BEFORE_BUILD:-}" ]; then
   bash -euo pipefail -c "${BEFORE_BUILD}"
 fi
 
+# Run rosdep update only for the target ROS_DISTRO with exponential-backoff retries
+# to avoid GitHub rate limits (HTTP 429) from fetching all EOL distributions.
+rosdep_update_with_retry() {
+  local attempt=1
+  local max_attempts=5
+  local delay=5
+
+  while true; do
+    if rosdep update --include-eol-distros --rosdistro "${ROS_DISTRO}"; then
+      return 0
+    fi
+    if [ "${attempt}" -ge "${max_attempts}" ]; then
+      echo "Error: rosdep update failed after ${max_attempts} attempts." >&2
+      return 1
+    fi
+    echo "Warning: rosdep update failed (attempt ${attempt}/${max_attempts}); retrying in ${delay}s..." >&2
+    sleep "${delay}"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
+}
+
+# Refresh only the local /repository/rosdep.yaml entry in the rosdep cache
+# without re-fetching remote sources from GitHub on every package build.
+update_local_rosdep_cache() {
+  python3 - <<'PY'
+import os
+from rosdep2.cache_tools import write_atomic, write_cache_file
+from rosdep2.sources_list import (
+    CACHE_INDEX,
+    download_rosdep_data,
+    get_sources_cache_dir,
+)
+
+local_url = "file:///repository/rosdep.yaml"
+cache_dir = get_sources_cache_dir()
+rosdep_data = download_rosdep_data(local_url)
+write_cache_file(cache_dir, local_url, rosdep_data)
+
+index_path = os.path.join(cache_dir, CACHE_INDEX)
+entry = f"yaml {local_url} \n"
+lines = []
+if os.path.exists(index_path):
+    with open(index_path, "r") as f:
+        lines = f.readlines()
+
+if not any(line.strip() == f"yaml {local_url}" for line in lines):
+    header = [line for line in lines if line.startswith("#")]
+    body = [line for line in lines if not line.startswith("#")]
+    write_atomic(index_path, "".join(header) + entry + "".join(body))
+PY
+}
+
 # Initial APT & rosdep update
 apt-get update
 if [ -n "${EXTRA_APT_PACKAGES:-}" ]; then
@@ -293,7 +346,7 @@ if [ -n "${EXTRA_APT_PACKAGES:-}" ]; then
   read -r -a extra_pkgs <<< "${EXTRA_APT_PACKAGES}"
   apt-get install -y --no-install-recommends "${extra_pkgs[@]}"
 fi
-rosdep update --include-eol-distros
+rosdep_update_with_retry
 
 # Prepare isolated build workspace so mounted /workspace is never modified
 SOURCE_DIR="${SOURCE_DIR:-.}"
@@ -365,7 +418,7 @@ while IFS=$'\t' read -r pkg_name pkg_path _pkg_type; do
         -o Dir::Etc::sourcelist="sources.list.d/actions-local.list" \
         -o Dir::Etc::sourceparts="-" \
         -o APT::Get::List-Cleanup="0"
-      rosdep update --include-eol-distros
+      update_local_rosdep_cache
     fi
 
     rosdep install -y --ignore-src --from-paths . --rosdistro "${ROS_DISTRO}" \
