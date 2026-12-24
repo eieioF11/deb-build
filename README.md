@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - id: build
-        uses: eieioF11/deb-build@main
+        uses: eieioF11/deb-build@github-actions
         with:
           distro: jazzy # 省略時は humble
 
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - id: build
-        uses: eieioF11/deb-build@main
+        uses: eieioF11/deb-build@github-actions
         with:
           distro: ${{ matrix.distro }}
 
@@ -76,7 +76,7 @@ jobs:
 
 ```yaml
       - id: build
-        uses: eieioF11/deb-build@main
+        uses: eieioF11/deb-build@github-actions
         with:
           distro: humble
           apt_repos: |
@@ -99,7 +99,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - id: build
-        uses: eieioF11/deb-build@main
+        uses: eieioF11/deb-build@github-actions
         with:
           distro: jazzy
 ```
@@ -110,7 +110,7 @@ jobs:
 
 ```yaml
       - id: build
-        uses: eieioF11/deb-build@main
+        uses: eieioF11/deb-build@github-actions
         with:
           distro: jazzy
           platform: linux/arm64
